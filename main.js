@@ -1,0 +1,782 @@
+'use strict';
+
+const Fs = require('fs');
+const FileSystem = Fs.promises || {
+  readdir(filePath) {
+    return new Promise((resolve, reject) => {
+      Fs.readdir(filePath, (error, entries) => (error ? reject(error) : resolve(entries)));
+    });
+  },
+  stat(filePath) {
+    return new Promise((resolve, reject) => {
+      Fs.stat(filePath, (error, result) => (error ? reject(error) : resolve(result)));
+    });
+  },
+  readFile(filePath, encoding) {
+    return new Promise((resolve, reject) => {
+      Fs.readFile(filePath, encoding, (error, result) => (error ? reject(error) : resolve(result)));
+    });
+  },
+};
+const Path = require('path');
+const t = require('./localization').createTranslator(typeof Editor === 'undefined' ? null : Editor);
+
+const EXTENSION_NAME = 'static-reference-finder';
+const PANEL_NAME = `${EXTENSION_NAME}.results`;
+const RESULTS_BROADCAST = `${EXTENSION_NAME}:results`;
+const ASSET_DB_ROOT_URL = 'db://assets';
+const RESULT_BATCH_SIZE = 10;
+const PROGRESS_FILE_INTERVAL = 100;
+
+let activeScanId = 0;
+
+let latestTarget = null;
+let latestResults = createEmptyResults();
+
+/**
+ * 静态引用查找器主进程。
+ *
+ * 只读扫描所有类型的资源、Meta userData 和 Creator 导入依赖记录。
+ * Meta 中的 UUID 声明不是引用；二进制/路径依赖由导入记录补全。
+ */
+exports.methods = {
+  async findReferences(assetInfo) {
+    return findReferences(assetInfo);
+  },
+
+
+  async findReferencesFromSelection() {
+    return findReferencesFromSelection();
+  },
+  async getLatestResults() {
+    if (!latestTarget && latestResults.errorKey === 'not_scanned') {
+      return findReferencesFromSelection();
+    }
+    broadcastResults(latestResults);
+    return latestResults;
+  },
+  async rescanLatest() {
+    if (latestTarget) {
+      return findReferences(latestTarget);
+    }
+    return findReferencesFromSelection();
+  },
+
+  async openResult(result) {
+    return openResult(result);
+  },
+};
+
+exports.load = function load() {
+  console.log(`[${EXTENSION_NAME}] loaded`);
+};
+
+exports.unload = function unload() {
+  activeScanId += 1;
+  latestTarget = null;
+  latestResults = createEmptyResults();
+};
+
+async function findReferences(assetInfo) {
+  const scanId = activeScanId + 1;
+  activeScanId = scanId;
+  latestResults = createLoadingResults(assetInfo, scanId);
+  openResultsPanel();
+  broadcastResults(latestResults);
+
+  try {
+    const target = await normalizeTarget(assetInfo);
+    if (!isCurrentScan(scanId)) {
+      return latestResults;
+    }
+    latestTarget = target;
+    const result = await scanProject(target, scanId);
+    if (isCurrentScan(scanId) && result) {
+      latestResults = result;
+    }
+  } catch (error) {
+    if (isCurrentScan(scanId)) {
+      latestResults = createErrorResults(assetInfo, error);
+    }
+  }
+
+  if (isCurrentScan(scanId)) {
+    broadcastResults(latestResults);
+  }
+  return latestResults;
+}
+
+async function findReferencesFromSelection() {
+  try {
+    const assetInfo = await getSelectedAssetInfo();
+    return findReferences(assetInfo);
+  } catch (error) {
+    latestResults = createErrorResults(null, error);
+    openResultsPanel();
+    broadcastResults(latestResults);
+    return latestResults;
+  }
+}
+
+async function normalizeTarget(assetInfo) {
+  const input = assetInfo && assetInfo.asset ? assetInfo.asset : assetInfo || {};
+  let uuid = stringValue(input.uuid);
+  const file = stringValue(input.file);
+  const url = stringValue(input.url) || stringValue(input.path);
+
+  if (!uuid && file) {
+    uuid = stringValue(await requestEditor('asset-db', 'query-uuid', file));
+  }
+  if (!uuid && url) {
+    uuid = stringValue(await requestEditor('asset-db', 'query-uuid', url));
+  }
+  if (!uuid) {
+    throw new Error(t('asset_uuid_missing'));
+  }
+
+  let absolutePath = file;
+  if (!absolutePath) {
+    absolutePath = stringValue(await requestEditor('asset-db', 'query-path', uuid));
+  }
+
+  let assetUrl = stringValue(input.url);
+  if (!assetUrl) {
+    assetUrl = stringValue(await requestEditor('asset-db', 'query-url', uuid));
+  }
+
+  const tokens = await collectReferenceTokens(input, uuid);
+  return {
+    uuid,
+    url: assetUrl || buildAssetUrl(absolutePath),
+    file: absolutePath,
+    name: stringValue(input.displayName) || stringValue(input.name) || getFileName(absolutePath, uuid),
+    tokens,
+  };
+}
+
+async function collectReferenceTokens(assetInfo, uuid) {
+  const tokenMap = new Map();
+  addToken(tokenMap, uuid, uuid.indexOf('@') < 0);
+  collectAssetInfoTokens(assetInfo, tokenMap);
+
+  const baseUuid = uuid.split('@')[0];
+  if (baseUuid === uuid) {
+    const meta = await requestEditor('asset-db', 'query-asset-meta', uuid);
+    collectMetaSubAssetTokens(meta, tokenMap);
+  }
+
+  const uuidUtils = Editor.Utils && Editor.Utils.UUID;
+  if (uuidUtils && typeof uuidUtils.compressUUID === 'function') {
+    Array.from(tokenMap.entries()).forEach(([token, allowSuffix]) => {
+      const parts = token.split('@');
+      if (/^[0-9a-f-]{36}$/i.test(parts[0])) {
+        [true, false].forEach((min) => {
+          const compressed = uuidUtils.compressUUID(parts[0], min);
+          addToken(tokenMap, compressed + (parts[1] ? `@${parts[1]}` : ''), allowSuffix);
+        });
+      }
+    });
+  }
+
+  return Array.from(tokenMap.entries());
+}
+
+function collectAssetInfoTokens(assetInfo, tokenMap) {
+  if (!assetInfo || typeof assetInfo !== 'object') {
+    return;
+  }
+
+  addToken(tokenMap, assetInfo.uuid, false);
+  const subAssets = assetInfo.subAssets;
+  if (!subAssets || typeof subAssets !== 'object') {
+    return;
+  }
+
+  Object.keys(subAssets).forEach((key) => {
+    const subAsset = subAssets[key];
+    if (subAsset && typeof subAsset === 'object') {
+      addToken(tokenMap, subAsset.uuid, false);
+      collectAssetInfoTokens(subAsset, tokenMap);
+    }
+  });
+}
+
+function collectMetaSubAssetTokens(meta, tokenMap) {
+  if (!meta || typeof meta !== 'object') {
+    return;
+  }
+
+  const subMetas = meta.subMetas;
+  if (!subMetas || typeof subMetas !== 'object') {
+    return;
+  }
+
+  Object.keys(subMetas).forEach((key) => {
+    const subMeta = subMetas[key];
+    if (!subMeta || typeof subMeta !== 'object') {
+      return;
+    }
+    addToken(tokenMap, subMeta.uuid, false);
+    collectMetaSubAssetTokens(subMeta, tokenMap);
+  });
+}
+
+function addToken(tokenMap, token, allowSubAssetSuffix) {
+  if (typeof token !== 'string' || token.length === 0) {
+    return;
+  }
+
+  const existing = tokenMap.get(token);
+  tokenMap.set(token, Boolean(existing) || allowSubAssetSuffix);
+}
+
+async function scanProject(target, scanId) {
+  const assetsRoot = Path.join(Editor.Project.path, 'assets');
+  try {
+    await FileSystem.stat(assetsRoot);
+  } catch (error) {
+    throw new Error(t('assets_missing', { path: assetsRoot }));
+  }
+
+  const startedAt = Date.now();
+  const candidates = [];
+  publishScanProgress(scanId, target, startedAt, 'collecting', 0, 0, [], []);
+  const collected = await collectResourceFiles(
+    assetsRoot,
+    candidates,
+    scanId,
+    (count) => {
+      if (count % PROGRESS_FILE_INTERVAL === 0) {
+        publishScanProgress(scanId, target, startedAt, 'collecting', count, 0, [], []);
+      }
+    },
+  );
+  if (!collected || !isCurrentScan(scanId)) {
+    return null;
+  }
+
+  const results = [];
+  const dependencies = await collectImportedReferences(target, assetsRoot);
+  let pendingResults = [];
+  publishScanProgress(scanId, target, startedAt, 'scanning', 0, candidates.length, results, pendingResults);
+
+  for (let index = 0; index < candidates.length; index += 1) {
+    if (!isCurrentScan(scanId)) {
+      return null;
+    }
+    if (index % RESULT_BATCH_SIZE === 0) {
+      await yieldToEventLoop();
+    }
+
+    const file = candidates[index];
+    if (Path.resolve(file) !== Path.resolve(target.file)) {
+      const imported = dependencies.files.has(Path.resolve(file));
+      const content = imported ? '' : await readTextFile(file);
+      const matched = imported || containsReference(content, target.tokens) || await metaContainsReference(file, target.tokens);
+      if (matched) {
+        const result = await createResult(file);
+        if (result) {
+          results.push(result);
+          pendingResults.push(result);
+        }
+      }
+    }
+
+    if (
+      pendingResults.length >= RESULT_BATCH_SIZE ||
+      (index + 1) % PROGRESS_FILE_INTERVAL === 0 ||
+      index + 1 === candidates.length
+    ) {
+      publishScanProgress(
+        scanId,
+        target,
+        startedAt,
+        'scanning',
+        index + 1,
+        candidates.length,
+        results,
+        pendingResults,
+      );
+      pendingResults = [];
+    }
+  }
+
+  if (!isCurrentScan(scanId)) {
+    return null;
+  }
+  results.sort((left, right) => left.path.localeCompare(right.path));
+  return {
+    ok: true,
+    scanning: false,
+    scanId,
+    target: withoutInternalFields(target),
+    results,
+    scanned: candidates.length,
+    found: results.length,
+    durationMs: Date.now() - startedAt,
+    error: '',
+    warnings: dependencies.warnings,
+  };
+}
+
+async function collectResourceFiles(currentPath, output, scanId, onCollected) {
+  if (!isCurrentScan(scanId)) {
+    return false;
+  }
+
+  let entries;
+  try {
+    entries = await FileSystem.readdir(currentPath);
+  } catch (error) {
+    console.warn(`[${EXTENSION_NAME}] ${t('read_directory_failed', { path: currentPath })}`, error);
+    return true;
+  }
+
+  for (let index = 0; index < entries.length; index += 1) {
+    if (!isCurrentScan(scanId)) {
+      return false;
+    }
+    if (index % RESULT_BATCH_SIZE === 0) {
+      await yieldToEventLoop();
+    }
+
+    const entry = entries[index];
+    const fullPath = Path.join(currentPath, entry);
+    let stat;
+    try {
+      stat = await FileSystem.stat(fullPath);
+    } catch (error) {
+      console.warn(`[${EXTENSION_NAME}] ${t('stat_failed', { path: fullPath })}`, error);
+      continue;
+    }
+
+    if (stat.isDirectory()) {
+      if (entry === '.git' || entry === 'library' || entry === 'temp') {
+        continue;
+      }
+      const nestedCompleted = await collectResourceFiles(
+        fullPath,
+        output,
+        scanId,
+        onCollected,
+      );
+      if (!nestedCompleted) {
+        return false;
+      }
+      continue;
+    }
+
+    const extension = Path.extname(entry).toLowerCase();
+    if (extension !== '.meta') {
+      output.push(fullPath);
+      onCollected(output.length);
+    }
+  }
+  return true;
+}
+
+async function readTextFile(file) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    const stream = Fs.createReadStream(file);
+    stream.on('data', (chunk) => {
+      if (chunk.includes(0)) {
+        stream.destroy();
+        resolve('');
+        return;
+      }
+      chunks.push(chunk);
+    });
+    stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    stream.on('error', (error) => {
+      console.warn(`[${EXTENSION_NAME}] ${t('read_asset_failed', { path: file })}`, error);
+      resolve('');
+    });
+  });
+}
+
+async function metaContainsReference(file, tokens) {
+  let meta;
+  try {
+    meta = JSON.parse(await FileSystem.readFile(`${file}.meta`, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.warn(`[${EXTENSION_NAME}] ${t('read_meta_failed', { path: `${file}.meta` })}`, error);
+    }
+    return false;
+  }
+  function visit(entry) {
+    if (!entry || typeof entry !== 'object') {
+      return false;
+    }
+    if (entry.userData && containsReference(JSON.stringify(entry.userData), tokens)) {
+      return true;
+    }
+    return Object.values(entry.subMetas || {}).some(visit);
+  }
+  return visit(meta);
+}
+
+async function collectImportedReferences(target, assetsRoot) {
+  const files = new Set();
+  const warnings = [];
+  let graph;
+  try {
+    const cache = Path.join(Editor.Project.path, 'library', '.assets-dependency.json');
+    graph = JSON.parse(await FileSystem.readFile(cache, 'utf8'));
+  } catch (error) {
+    warnings.push(t('import_cache_unavailable'));
+    return { files, warnings };
+  }
+  const isWholeAsset = target.uuid.indexOf('@') < 0;
+  ['uuid', 'path', 'url'].forEach((kind) => {
+    const entries = graph[kind] || {};
+    Object.keys(entries).forEach((owner) => {
+      const dependencies = entries[owner];
+      if (!Array.isArray(dependencies)) {
+        return;
+      }
+      const matched = dependencies.some((dependency) => {
+        if (typeof dependency !== 'string') {
+          return false;
+        }
+        if (kind === 'uuid') {
+          return matchesReferenceToken(dependency, target.tokens);
+        }
+        if (kind === 'path') {
+          return isWholeAsset && Path.resolve(dependency) === Path.resolve(target.file);
+        }
+        return dependency === target.url || isWholeAsset && dependency.startsWith(`${target.url}/`);
+      });
+      if (matched) {
+        const file = Path.resolve(owner.split('@')[0]);
+        const relative = Path.relative(assetsRoot, file);
+        if (relative && relative !== '..' && !relative.startsWith(`..${Path.sep}`) && !Path.isAbsolute(relative)) {
+          files.add(file);
+        }
+      }
+    });
+  });
+  return { files, warnings };
+}
+
+function matchesReferenceToken(value, tokens) {
+  return tokens.some(([token, allowSuffix]) => value === token || allowSuffix && value.startsWith(`${token}@`));
+}
+
+function publishScanProgress(scanId, target, startedAt, phase, scanned, total, allResults, batch) {
+  if (!isCurrentScan(scanId)) {
+    return;
+  }
+
+  const snapshot = {
+    ok: false,
+    scanning: true,
+    scanId,
+    phase,
+    target: withoutInternalFields(target),
+    results: allResults.slice(),
+    scanned,
+    total,
+    found: allResults.length,
+    durationMs: Date.now() - startedAt,
+    error: '',
+  };
+  latestResults = snapshot;
+  broadcastResults(Object.assign({}, snapshot, {
+    results: batch.slice(),
+    append: true,
+  }));
+}
+
+function isCurrentScan(scanId) {
+  return scanId === activeScanId;
+}
+
+function yieldToEventLoop() {
+  return new Promise((resolve) => {
+    if (typeof setImmediate === 'function') {
+      setImmediate(resolve);
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
+
+function containsReference(content, tokens) {
+  return tokens.some(([token, allowSubAssetSuffix]) => {
+    const escapedToken = escapeRegExp(token);
+    const suffix = allowSubAssetSuffix ? '(?:@[^"\\s]+)?' : '';
+    const pattern = new RegExp(`"${escapedToken}${suffix}"`);
+    return pattern.test(content);
+  });
+}
+
+async function createResult(file) {
+  const uuid = stringValue(await requestEditor('asset-db', 'query-uuid', file));
+  if (!uuid) {
+    return null;
+  }
+
+  const url = stringValue(await requestEditor('asset-db', 'query-url', uuid));
+  return {
+    uuid,
+    url: url || buildAssetUrl(file),
+    file,
+    path: toProjectAssetPath(file),
+    name: Path.basename(file),
+    kind: getResourceKind(file),
+  };
+}
+
+function getResourceKind(file) {
+  const extension = Path.extname(file).toLowerCase();
+  const kinds = {
+    '.prefab': 'kind_prefab', '.scene': 'kind_scene', '.fire': 'kind_scene',
+    '.mtl': 'kind_material', '.effect': 'kind_effect', '.chunk': 'kind_shader',
+    '.anim': 'kind_animation', '.pac': 'kind_atlas', '.plist': 'kind_atlas', '.atlas': 'kind_atlas',
+    '.fbx': 'kind_model', '.gltf': 'kind_model', '.glb': 'kind_model', '.obj': 'kind_model',
+    '.skel': 'kind_skeleton', '.ts': 'kind_script', '.js': 'kind_script',
+  };
+  return kinds[extension] ? t(kinds[extension]) : extension === '.json' ? 'JSON' : extension || t('resource');
+}
+
+async function openResult(result) {
+  if (!result || !result.file && !result.uuid && !result.url) {
+    throw new Error(t('invalid_result'));
+  }
+
+  const file = stringValue(result.file);
+  const uuid = stringValue(result.uuid) || stringValue(await requestEditor('asset-db', 'query-uuid', file));
+  if (!uuid) {
+    throw new Error(t('result_uuid_missing'));
+  }
+
+  const extension = Path.extname(file || stringValue(result.url)).toLowerCase();
+  if (extension === '.scene') {
+    await requestEditor('scene', 'open-scene', uuid);
+  } else {
+    await requestEditor('asset-db', 'open-asset', uuid);
+  }
+
+  selectAsset(uuid);
+  return { ok: true, uuid };
+}
+
+async function getSelectedAssetInfo() {
+  const selected = getSelectedAssetUuids();
+  if (selected.length === 0) {
+    throw new Error(t('select_asset'));
+  }
+
+  const selectedUuid = selected[0];
+  const info = await requestEditor('asset-db', 'query-asset-info', selectedUuid);
+  return info || { uuid: selectedUuid };
+}
+
+function getSelectedAssetUuids() {
+  if (typeof Editor === 'undefined' || !Editor.Selection) {
+    return [];
+  }
+
+  if (typeof Editor.Selection.getSelected === 'function') {
+    const selected = Editor.Selection.getSelected('asset');
+    if (Array.isArray(selected)) {
+      return selected.filter(Boolean);
+    }
+  }
+
+  if (typeof Editor.Selection.getLastSelected === 'function') {
+    const lastSelected = Editor.Selection.getLastSelected('asset');
+    return lastSelected ? [lastSelected] : [];
+  }
+
+  return [];
+}
+
+function selectAsset(uuid) {
+  if (typeof Editor === 'undefined' || !Editor.Selection) {
+    return;
+  }
+
+  if (typeof Editor.Selection.clear === 'function') {
+    Editor.Selection.clear('asset');
+  }
+  if (typeof Editor.Selection.select === 'function') {
+    Editor.Selection.select('asset', uuid);
+  }
+  if (Editor.Message && typeof Editor.Message.broadcast === 'function') {
+    Editor.Message.broadcast('twinkle', uuid);
+  }
+}
+
+function openResultsPanel() {
+  if (typeof Editor === 'undefined' || !Editor.Panel || typeof Editor.Panel.open !== 'function') {
+    console.warn(`[${EXTENSION_NAME}] ${t('panel_api_unavailable')}`);
+    return;
+  }
+
+  Editor.Panel.open(PANEL_NAME);
+}
+
+function broadcastResults(results) {
+  if (typeof Editor === 'undefined') {
+    return;
+  }
+  if (Editor.Message && typeof Editor.Message.broadcast === 'function') {
+    Editor.Message.broadcast(RESULTS_BROADCAST, results);
+    return;
+  }
+  if (Editor.Ipc && typeof Editor.Ipc.sendToPanel === 'function') {
+    Editor.Ipc.sendToPanel(PANEL_NAME, 'set-results', results);
+  }
+}
+
+async function requestEditor(channel, message, ...args) {
+  if (typeof Editor === 'undefined') {
+    throw new Error(t('editor_api_unavailable'));
+  }
+  if (Editor.Message && typeof Editor.Message.request === 'function') {
+    return Editor.Message.request(channel, message, ...args);
+  }
+  if (channel === 'asset-db' && message !== 'open-asset' && Editor.assetdb) {
+    return requestLegacyAssetDb(message, args);
+  }
+  if (Editor.Ipc && typeof Editor.Ipc.sendToPanel === 'function') {
+    const targetChannel = channel === 'asset-db' && message === 'open-asset' ? 'scene' : channel;
+    const targetMessage = message === 'open-asset' ? 'open-scene' : message;
+    Editor.Ipc.sendToPanel(targetChannel, targetMessage, ...args);
+    return true;
+  }
+  throw new Error(t('message_api_unavailable'));
+}
+
+function requestLegacyAssetDb(message, args) {
+  const methodNames = {
+    'query-uuid': 'queryUuid',
+    'query-url': 'queryUrl',
+    'query-path': 'queryPath',
+    'query-asset-info': 'queryAssetInfo',
+    'query-asset-meta': 'queryMeta',
+  };
+  const methodName = methodNames[message];
+  if (!methodName || typeof Editor.assetdb[methodName] !== 'function') {
+    throw new Error(t('legacy_assetdb_unsupported', { message }));
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      } else {
+        resolve(value);
+      }
+    };
+    const callback = (first, second) => {
+      if (first instanceof Error || typeof first === 'string' && second === undefined) {
+        finish(first);
+        return;
+      }
+      finish(null, second === undefined ? first : second);
+    };
+
+    try {
+      const result = Editor.assetdb[methodName].apply(Editor.assetdb, args.concat(callback));
+      if (result && typeof result.then === 'function') {
+        result.then((value) => finish(null, value), finish);
+      } else if (result !== undefined && Editor.assetdb[methodName].length <= args.length) {
+        finish(null, result);
+      }
+    } catch (error) {
+      finish(error);
+    }
+  });
+}
+
+function createLoadingResults(assetInfo, scanId) {
+  return {
+    ok: false,
+    scanning: true,
+    scanId,
+    phase: 'preparing',
+    append: false,
+    target: assetInfo && assetInfo.asset ? assetInfo.asset : assetInfo || null,
+    results: [],
+    scanned: 0,
+    total: 0,
+    found: 0,
+    durationMs: 0,
+    error: t('preparing'),
+  };
+}
+
+function createEmptyResults() {
+  return {
+    ok: false,
+    target: null,
+    results: [],
+    scanned: 0,
+    durationMs: 0,
+    errorKey: 'not_scanned',
+    error: t('not_scanned'),
+  };
+}
+
+function createErrorResults(assetInfo, error) {
+  return {
+    ok: false,
+    target: assetInfo && assetInfo.asset ? assetInfo.asset : assetInfo || null,
+    results: [],
+    scanned: 0,
+    durationMs: 0,
+    error: getErrorMessage(error),
+  };
+}
+
+function withoutInternalFields(target) {
+  return {
+    uuid: target.uuid,
+    url: target.url,
+    file: target.file,
+    name: target.name,
+  };
+}
+
+function buildAssetUrl(file) {
+  if (!file || !Editor.Project || !Editor.Project.path) {
+    return '';
+  }
+  const relativePath = Path.relative(Path.join(Editor.Project.path, 'assets'), file).replace(/\\/g, '/');
+  return relativePath ? `${ASSET_DB_ROOT_URL}/${relativePath}` : ASSET_DB_ROOT_URL;
+}
+
+function toProjectAssetPath(file) {
+  if (!file || !Editor.Project || !Editor.Project.path) {
+    return file || '';
+  }
+  return Path.relative(Editor.Project.path, file).replace(/\\/g, '/');
+}
+
+function getFileName(file, fallback) {
+  return file ? Path.basename(file) : fallback;
+}
+
+function stringValue(value) {
+  return typeof value === 'string' ? value : '';
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function getErrorMessage(error) {
+  if (!error) {
+    return t('unknown_error');
+  }
+  return error.message || String(error);
+}

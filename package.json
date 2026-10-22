@@ -1,0 +1,67 @@
+{
+  "package_version": 2,
+  "name": "static-reference-finder",
+  "version": "1.0.0",
+  "description": "i18n:static-reference-finder.description",
+  "author": "simulate",
+  "editor": ">=2.4.0",
+  "main": "./main.js",
+  "scripts": {
+    "check": "node ./scripts/smoke-check.js && node --test ./scripts/panel.test.js ./scripts/scanner.test.js ./scripts/localization.test.js"
+  },
+  "panels": {
+    "results": {
+      "title": "i18n:static-reference-finder.title",
+      "type": "dockable",
+      "main": "panel.js",
+      "size": {
+        "min-width": 420,
+        "min-height": 300,
+        "width": 760,
+        "height": 520
+      }
+    }
+  },
+  "contributions": {
+    "menu": [
+      {
+        "path": "i18n:menu.extension/i18n:static-reference-finder.title",
+        "label": "i18n:static-reference-finder.find_selected",
+        "message": "findReferencesFromSelection"
+      }
+    ],
+    "assets": {
+      "menu": {
+        "methods": "assets-menu.js",
+        "assetMenu": "onAssetMenu"
+      }
+    },
+    "messages": {
+      "findReferences": {
+        "methods": [
+          "findReferences"
+        ]
+      },
+      "findReferencesFromSelection": {
+        "methods": [
+          "findReferencesFromSelection"
+        ]
+      },
+      "getLatestResults": {
+        "methods": [
+          "getLatestResults"
+        ]
+      },
+      "rescanLatest": {
+        "methods": [
+          "rescanLatest"
+        ]
+      },
+      "openResult": {
+        "methods": [
+          "openResult"
+        ]
+      }
+    }
+  }
+}
