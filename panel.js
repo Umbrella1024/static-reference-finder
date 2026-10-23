@@ -86,10 +86,10 @@ const definition = {
     }
     .result-item {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       width: 100%;
       box-sizing: border-box;
-      margin: 4px 0;
+      margin: 8px 0;
       padding: 8px 10px;
       color: inherit;
       border: 1px solid transparent;
@@ -116,12 +116,31 @@ const definition = {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .result-details {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      flex-direction: column;
+      margin-left: 12px;
+    }
     .result-path {
       overflow: hidden;
-      margin-left: 12px;
       color: var(--color-normal-contrast-weak, #aaa);
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+    .result-node-path {
+      overflow: hidden;
+      margin-top: 2px;
+      color: var(--color-success-contrast, #67c23a);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .result-node-title {
+      margin-top: 6px;
+      color: var(--color-normal-contrast-weak, #aaa);
+      font-size: 11px;
+      font-weight: 600;
     }
   `,
 
@@ -322,10 +341,29 @@ const definition = {
       name.textContent = result.name || t('unnamed');
       item.appendChild(name);
 
+      const details = document.createElement('span');
+      details.className = 'result-details';
+
       const filePath = document.createElement('span');
       filePath.className = 'result-path';
       filePath.textContent = result.path || result.url || '';
-      item.appendChild(filePath);
+      details.appendChild(filePath);
+
+      if (Array.isArray(result.nodePaths) && result.nodePaths.length > 0) {
+        const nodeTitle = document.createElement('span');
+        nodeTitle.className = 'result-node-title';
+        nodeTitle.textContent = t('node_paths');
+        details.appendChild(nodeTitle);
+
+        result.nodePaths.forEach((path, pathIndex) => {
+          const nodePath = document.createElement('span');
+          nodePath.className = 'result-node-path';
+          nodePath.textContent = `${pathIndex + 1}. ${path}`;
+          nodePath.title = nodePath.textContent;
+          details.appendChild(nodePath);
+        });
+      }
+      item.appendChild(details);
       return item;
     },
   },

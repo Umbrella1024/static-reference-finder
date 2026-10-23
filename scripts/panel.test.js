@@ -36,7 +36,7 @@ function createPanel(request = async () => completed(1, ['assets/a.prefab']), la
         panel[key] = definition.methods[key].bind(panel);
     });
     return {
-        panel, calls, broadcasts, template: definition.template,
+        panel, calls, broadcasts, template: definition.template, style: definition.style,
         ready: () => definition.ready.call(panel),
         close: () => definition.beforeClose.call(panel),
         broadcast: (payload) => broadcasts.get('static-reference-finder:results')(payload),
@@ -90,6 +90,12 @@ function completed(scanId, paths) {
     };
 }
 
+function completedWithNodePaths(scanId, path, nodePaths) {
+    const payload = completed(scanId, [path]);
+    payload.results[0].nodePaths = nodePaths;
+    return payload;
+}
+
 function progress(scanId, paths = [], append = false) {
     return Object.assign(completed(scanId, paths), {
         ok: false, scanning: true, phase: 'scanning', found: paths.length, append,
@@ -108,6 +114,24 @@ test('Creator-registered methods render results without top-level definition mem
     panel.updateResults(completed(1, ['assets/a.prefab']));
     Assert.equal(panel.$.results.children.length, 1);
     Assert.match(panel.$.status.textContent, /找到 1 个引用/);
+});
+
+test('result rows display node paths when the scanner provides them', async () => {
+    const harness = createPanel();
+    harness.ready();
+    await flush();
+    harness.panel.updateResults(completedWithNodePaths(1, 'assets/node.prefab', ['Canvas/Icon', 'Canvas/Badge']));
+    Assert.match(harness.panel.$.results.textContent, /assets\/node\.prefab/);
+    Assert.match(harness.panel.$.results.textContent, /1\. Canvas\/Icon/);
+    Assert.match(harness.panel.$.results.textContent, /2\. Canvas\/Badge/);
+    const details = harness.panel.$.results.children[0].children[2];
+    Assert.equal(details.className, 'result-details');
+    Assert.equal(details.children[0].className, 'result-path');
+    Assert.equal(details.children[1].className, 'result-node-title');
+    Assert.equal(details.children[1].textContent, '节点路径');
+    Assert.equal(details.children[2].textContent, '1. Canvas/Icon');
+    Assert.equal(details.children[3].textContent, '2. Canvas/Badge');
+    Assert.match(harness.style, /margin: 8px 0;/);
 });
 
 test('ready fetches results, clicking opens the displayed asset, and close removes listeners', async () => {

@@ -32,6 +32,7 @@ module.exports = {
     message_api_unavailable: 'Editor messaging API is unavailable.',
     legacy_assetdb_unsupported: 'Legacy AssetDB does not support {message}.',
     find_failed: 'Failed to find references',
+    node_paths: 'Node Paths',
     resource: 'Asset',
     kind_prefab: 'Prefab',
     kind_scene: 'Scene',

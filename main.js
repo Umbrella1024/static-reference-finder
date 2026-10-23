@@ -27,6 +27,7 @@ const RESULTS_BROADCAST = `${EXTENSION_NAME}:results`;
 const ASSET_DB_ROOT_URL = 'db://assets';
 const RESULT_BATCH_SIZE = 10;
 const PROGRESS_FILE_INTERVAL = 100;
+const NODE_PATH_RESOURCE_EXTENSIONS = new Set(['.prefab', '.scene', '.fire']);
 
 let activeScanId = 0;
 
@@ -271,10 +272,12 @@ async function scanProject(target, scanId) {
     const file = candidates[index];
     if (Path.resolve(file) !== Path.resolve(target.file)) {
       const imported = dependencies.files.has(Path.resolve(file));
-      const content = imported ? '' : await readTextFile(file);
+      const needsNodePaths = isNodePathResource(file);
+      const content = imported && !needsNodePaths ? '' : await readTextFile(file);
       const matched = imported || containsReference(content, target.tokens) || await metaContainsReference(file, target.tokens);
       if (matched) {
-        const result = await createResult(file);
+        const nodePaths = needsNodePaths ? findNodePaths(content, target.tokens) : [];
+        const result = await createResult(file, nodePaths);
         if (result) {
           results.push(result);
           pendingResults.push(result);
@@ -512,14 +515,14 @@ function containsReference(content, tokens) {
   });
 }
 
-async function createResult(file) {
+async function createResult(file, nodePaths = []) {
   const uuid = stringValue(await requestEditor('asset-db', 'query-uuid', file));
   if (!uuid) {
     return null;
   }
 
   const url = stringValue(await requestEditor('asset-db', 'query-url', uuid));
-  return {
+  const result = {
     uuid,
     url: url || buildAssetUrl(file),
     file,
@@ -527,6 +530,166 @@ async function createResult(file) {
     name: Path.basename(file),
     kind: getResourceKind(file),
   };
+  if (nodePaths.length > 0) {
+    result.nodePaths = nodePaths;
+  }
+  return result;
+}
+
+function isNodePathResource(file) {
+  return NODE_PATH_RESOURCE_EXTENSIONS.has(Path.extname(file).toLowerCase());
+}
+
+function findNodePaths(content, tokens) {
+  let serialized;
+  try {
+    serialized = JSON.parse(content);
+  } catch (error) {
+    return [];
+  }
+  if (!Array.isArray(serialized)) {
+    return [];
+  }
+
+  const nodes = new Map();
+  serialized.forEach((entry, index) => {
+    if (isSerializedNode(entry)) {
+      nodes.set(index, {
+        name: stringValue(entry._name),
+        parentId: getSerializedId(entry._parent),
+      });
+    }
+  });
+  if (nodes.size === 0) {
+    return [];
+  }
+
+  const owners = new Map();
+  serialized.forEach((entry, index) => {
+    const nodeId = getSerializedId(entry && entry.node);
+    if (nodeId === null || !nodes.has(nodeId)) {
+      return;
+    }
+    owners.set(index, nodeId);
+    collectReferencedEntryOwners(entry, nodeId, owners, index, serialized, new Set());
+  });
+
+  const paths = new Set();
+  serialized.forEach((entry, index) => {
+    if (isSerializedNode(entry)) {
+      return;
+    }
+    const nodeId = owners.get(index);
+    const node = nodeId === undefined ? null : nodes.get(nodeId);
+    if (
+      !node ||
+      node.parentId === null ||
+      !entryContainsReference(index, serialized, tokens, new Set())
+    ) {
+      return;
+    }
+    const nodePath = buildNodePath(nodeId, nodes);
+    if (nodePath) {
+      paths.add(nodePath);
+    }
+  });
+  return Array.from(paths).sort();
+}
+
+function isSerializedNode(entry) {
+  return Boolean(entry && typeof entry === 'object' && (
+    entry.__type__ === 'cc_Node' || entry.__type__ === 'cc.Node'
+  ));
+}
+
+function isSerializedComponent(entry) {
+  return Boolean(entry && typeof entry === 'object' && getSerializedId(entry.node) !== null);
+}
+
+function getSerializedId(value) {
+  return value && typeof value === 'object' && Number.isInteger(value.__id__) ? value.__id__ : null;
+}
+
+function collectReferencedEntryOwners(entry, nodeId, owners, ownerIndex, serialized, visited) {
+  if (!entry || typeof entry !== 'object' || visited.has(entry)) {
+    return;
+  }
+  visited.add(entry);
+  Object.keys(entry).forEach((key) => {
+    if (key === 'node') {
+      return;
+    }
+    const value = entry[key];
+    const referencedId = getSerializedId(value);
+    if (referencedId !== null && referencedId !== ownerIndex) {
+      const referencedEntry = serialized[referencedId];
+      if (isSerializedNode(referencedEntry) || isSerializedComponent(referencedEntry)) {
+        return;
+      }
+      if (!owners.has(referencedId)) {
+        owners.set(referencedId, nodeId);
+      }
+      collectReferencedEntryOwners(referencedEntry, nodeId, owners, ownerIndex, serialized, visited);
+      return;
+    }
+    collectReferencedEntryOwners(value, nodeId, owners, ownerIndex, serialized, visited);
+  });
+}
+
+function entryContainsReference(index, serialized, tokens, visited) {
+  if (visited.has(index)) {
+    return false;
+  }
+  visited.add(index);
+  const entry = serialized[index];
+  if (!entry || typeof entry !== 'object') {
+    return false;
+  }
+  if (containsReference(JSON.stringify(entry), tokens)) {
+    return true;
+  }
+  let found = false;
+  visitSerializedReferences(entry, (referencedId) => {
+    if (!found && referencedId !== index) {
+      const referencedEntry = serialized[referencedId];
+      if (!isSerializedNode(referencedEntry) && !isSerializedComponent(referencedEntry)) {
+        found = entryContainsReference(referencedId, serialized, tokens, visited);
+      }
+    }
+  });
+  return found;
+}
+
+function visitSerializedReferences(value, callback) {
+  if (!value || typeof value !== 'object') {
+    return;
+  }
+  const referencedId = getSerializedId(value);
+  if (referencedId !== null) {
+    callback(referencedId);
+    return;
+  }
+  Object.keys(value).forEach((childKey) => {
+    if (childKey !== 'node') {
+      visitSerializedReferences(value[childKey], callback, childKey);
+    }
+  });
+}
+
+function buildNodePath(nodeId, nodes) {
+  const names = [];
+  const visited = new Set();
+  let currentId = nodeId;
+  while (nodes.has(currentId) && !visited.has(currentId)) {
+    visited.add(currentId);
+    const node = nodes.get(currentId);
+    if (!node.name) {
+      return '';
+    }
+    names.unshift(node.name);
+    currentId = node.parentId;
+  }
+  return names.join('/');
 }
 
 function getResourceKind(file) {

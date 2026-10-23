@@ -32,6 +32,7 @@ module.exports = {
     message_api_unavailable: '编辑器消息 API 不可用。',
     legacy_assetdb_unsupported: '旧版 AssetDB 不支持 {message}。',
     find_failed: '查找引用失败',
+    node_paths: '节点路径',
     resource: '资源',
     kind_prefab: '预制体',
     kind_scene: '场景',

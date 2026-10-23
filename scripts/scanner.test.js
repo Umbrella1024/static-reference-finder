@@ -77,6 +77,90 @@ test('scans all resource extensions and labels material, animation, atlas and cu
     Assert.equal(result.results[6].kind, '.customasset');
 });
 
+test('reports node paths for prefab references and omits them when no node can be located', async (t) => {
+    const p = project(t);
+    p.write('located.prefab', JSON.stringify([
+        {
+            __type__: 'cc_Node',
+            _name: 'Canvas',
+            _parent: null,
+            _children: [{ __id__: 1 }, { __id__: 2 }],
+            _components: [{ __id__: 5 }],
+        },
+        {
+            __type__: 'cc_Node',
+            _name: 'Icon',
+            _parent: { __id__: 0 },
+            _children: [],
+            _components: [{ __id__: 3 }],
+        },
+        {
+            __type__: 'cc_Node',
+            _name: 'Badge',
+            _parent: { __id__: 0 },
+            _children: [],
+            _components: [{ __id__: 4 }],
+        },
+        {
+            __type__: 'cc.Sprite',
+            node: { __id__: 1 },
+            _spriteFrame: { __uuid__: TARGET },
+        },
+        {
+            __type__: 'cc.Sprite',
+            node: { __id__: 2 },
+            _spriteFrame: { __uuid__: TARGET },
+        },
+        {
+            __type__: 'cc.Sprite',
+            node: { __id__: 0 },
+            _spriteFrame: { __uuid__: TARGET },
+        },
+    ]));
+    p.write('unlocated.scene', JSON.stringify({ reference: { __uuid__: TARGET } }));
+    p.write('component-link.prefab', JSON.stringify([
+        {
+            __type__: 'cc_Node',
+            _name: 'Canvas',
+            _parent: null,
+            _children: [{ __id__: 1 }, { __id__: 2 }],
+            _components: [],
+        },
+        {
+            __type__: 'cc_Node',
+            _name: 'UsesOtherComponent',
+            _parent: { __id__: 0 },
+            _children: [],
+            _components: [{ __id__: 3 }],
+        },
+        {
+            __type__: 'cc_Node',
+            _name: 'Target',
+            _parent: { __id__: 0 },
+            _children: [],
+            _components: [{ __id__: 4 }],
+        },
+        {
+            __type__: 'cc.Custom',
+            node: { __id__: 1 },
+            relatedComponent: { __id__: 4 },
+        },
+        {
+            __type__: 'cc.Sprite',
+            node: { __id__: 2 },
+            _spriteFrame: { __uuid__: TARGET },
+        },
+    ]));
+
+    const result = await p.scan();
+    const located = result.results.find((item) => item.name === 'located.prefab');
+    const unlocated = result.results.find((item) => item.name === 'unlocated.scene');
+    const linked = result.results.find((item) => item.name === 'component-link.prefab');
+    Assert.deepEqual(Array.from(located.nodePaths), ['Canvas/Badge', 'Canvas/Icon']);
+    Assert.equal(Object.prototype.hasOwnProperty.call(unlocated, 'nodePaths'), false);
+    Assert.deepEqual(Array.from(linked.nodePaths), ['Canvas/Target']);
+});
+
 test('meta userData references resolve to the owning resource without counting UUID declarations as uses', async (t) => {
     const p = project(t);
     p.write('atlas.pac', '{}');
