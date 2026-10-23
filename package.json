@@ -3,8 +3,8 @@
   "name": "static-reference-finder",
   "version": "1.0.0",
   "description": "i18n:static-reference-finder.description",
-  "author": "simulate",
-  "editor": ">=2.4.0",
+  "author": "Umbrella1024",
+  "editor": ">=3.0.0",
   "main": "./main.js",
   "scripts": {
     "check": "node ./scripts/smoke-check.js && node --test ./scripts/panel.test.js ./scripts/scanner.test.js ./scripts/localization.test.js"
