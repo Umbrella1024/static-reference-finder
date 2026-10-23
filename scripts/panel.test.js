@@ -122,16 +122,46 @@ test('result rows display node paths when the scanner provides them', async () =
     await flush();
     harness.panel.updateResults(completedWithNodePaths(1, 'assets/node.prefab', ['Canvas/Icon', 'Canvas/Badge']));
     Assert.match(harness.panel.$.results.textContent, /assets\/node\.prefab/);
-    Assert.match(harness.panel.$.results.textContent, /1\. Canvas\/Icon/);
-    Assert.match(harness.panel.$.results.textContent, /2\. Canvas\/Badge/);
     const details = harness.panel.$.results.children[0].children[2];
     Assert.equal(details.className, 'result-details');
     Assert.equal(details.children[0].className, 'result-path');
     Assert.equal(details.children[1].className, 'result-node-title');
     Assert.equal(details.children[1].textContent, '节点路径');
-    Assert.equal(details.children[2].textContent, '1. Canvas/Icon');
-    Assert.equal(details.children[3].textContent, '2. Canvas/Badge');
-    Assert.match(harness.style, /margin: 8px 0;/);
+    Assert.equal(details.children[2].className, 'result-node-list');
+    Assert.equal(details.children[2].children[0].className, 'result-node-entry');
+    Assert.equal(details.children[2].children[0].children[0].textContent, '1.');
+    Assert.deepEqual(
+        Array.from(details.children[2].children[0].children[1].children, (level) => level.children[0].textContent),
+        ['Canvas', 'Icon'],
+    );
+    Assert.equal(details.children[2].children[1].children[0].textContent, '2.');
+    Assert.deepEqual(
+        Array.from(details.children[2].children[1].children[1].children, (level) => level.children[0].textContent),
+        ['Canvas', 'Badge'],
+    );
+    Assert.match(harness.style, /\.results[\s\S]*gap: 8px/);
+});
+
+test('native panel hierarchy keeps target and long paths inspectable', async () => {
+    const harness = createPanel();
+    harness.ready();
+    await flush();
+    const payload = completedWithNodePaths(2, 'assets/very-long-prefab-path.prefab', ['Canvas/Panel/DeepNode']);
+    harness.panel.updateResults(payload);
+
+    const item = harness.panel.$.results.children[0];
+    Assert.equal(item.getAttribute('aria-label'), '预制体 very-long-prefab-path.prefab');
+    Assert.equal(harness.panel.$.target.title, 'target-2  (db://assets/target-2.png)');
+    Assert.equal(item.children[2].children[0].title, 'assets/very-long-prefab-path.prefab');
+    Assert.equal(
+        item.children[2].children[2].children[0].children[1].children[0].children[0].title,
+        'Canvas/Panel/DeepNode',
+    );
+    Assert.match(harness.style, /\.results[\s\S]*gap: 8px/);
+    Assert.match(harness.style, /:focus-visible/);
+    Assert.match(harness.style, /\.status[\s\S]*border/);
+    Assert.match(harness.style, /\.result-node-level/);
+    Assert.match(harness.style, /border-bottom/);
 });
 
 test('ready fetches results, clicking opens the displayed asset, and close removes listeners', async () => {

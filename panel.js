@@ -8,13 +8,16 @@ const definition = {
   template: `
     <div class="static-reference-finder">
       <div class="header">
-        <div>
-          <div class="title">${t('title')}</div>
+        <div class="header-copy">
+          <div class="title-row">
+            <div class="title">${t('title')}</div>
+            <span class="title-accent" aria-hidden="true"></span>
+          </div>
           <div id="target" class="target">${t('not_scanned')}</div>
         </div>
         <button id="refresh" class="refresh">${t('rescan')}</button>
       </div>
-      <div id="status" class="status"></div>
+      <div id="status" class="status" role="status" aria-live="polite"></div>
       <div id="empty" class="empty"></div>
       <div id="results" class="results"></div>
     </div>
@@ -31,7 +34,7 @@ const definition = {
     .static-reference-finder {
       box-sizing: border-box;
       height: 100%;
-      padding: 12px;
+      padding: 14px;
       overflow: auto;
     }
     .header {
@@ -39,38 +42,67 @@ const definition = {
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding-bottom: 10px;
+      padding: 10px 12px 11px;
       border-bottom: 1px solid var(--color-normal-border, #444);
+      border-radius: 4px;
+      background: var(--color-normal-fill-deep, #2c2c2c);
+    }
+    .header-copy {
+      min-width: 0;
+    }
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .title-accent {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--color-success-contrast, #67c23a);
+      box-shadow: 0 0 0 3px rgba(103, 194, 58, 0.16);
     }
     .title {
       font-size: 14px;
       font-weight: 600;
     }
     .target {
-      margin-top: 5px;
       max-width: 620px;
       overflow: hidden;
+      margin-top: 6px;
       color: var(--color-normal-contrast-weak, #aaa);
+      font-size: 11px;
+      line-height: 16px;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
     .refresh {
       flex: none;
       min-width: 74px;
-      padding: 4px 10px;
+      padding: 5px 10px;
       color: inherit;
       border: 1px solid var(--color-normal-border, #555);
       border-radius: 3px;
       background: var(--color-normal-fill-deep, #333);
       cursor: pointer;
+      font-size: 11px;
     }
     .refresh:hover {
       background: var(--color-hover-fill, #3c3c3c);
     }
+    .refresh:focus-visible {
+      outline: 1px solid var(--color-focus-border, #5688c7);
+      outline-offset: 1px;
+    }
     .status {
       min-height: 18px;
-      margin: 10px 0 4px;
-      font-size: 18px;
+      margin: 10px 0 6px;
+      padding: 6px 9px;
+      border: 1px solid var(--color-normal-border, #444);
+      border-radius: 3px;
+      background: var(--color-normal-fill-deep, #2c2c2c);
+      font-size: 12px;
+      line-height: 18px;
       color: var(--color-normal-contrast-weak, #aaa);
     }
     .count-scanned {
@@ -80,38 +112,61 @@ const definition = {
       color: #f56c6c;
     }
     .empty {
-      padding: 28px 10px;
+      padding: 32px 10px;
       color: var(--color-normal-contrast-weak, #aaa);
       text-align: center;
+    }
+    .results {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-top: 2px;
     }
     .result-item {
       display: flex;
       align-items: flex-start;
       width: 100%;
       box-sizing: border-box;
-      margin: 8px 0;
-      padding: 8px 10px;
+      gap: 10px;
+      margin: 0;
+      padding: 9px 10px;
       color: inherit;
       border: 1px solid transparent;
       border-radius: 3px;
       background: var(--color-normal-fill-deep, #2c2c2c);
       cursor: pointer;
       text-align: left;
+      box-shadow: inset 2px 0 0 var(--color-info-contrast, #82b1ff);
     }
     .result-item:hover {
       border-color: var(--color-focus-border, #5688c7);
       background: var(--color-hover-fill, #383838);
     }
+    .result-item:focus-visible {
+      outline: 1px solid var(--color-focus-border, #5688c7);
+      outline-offset: 1px;
+    }
+    .result-item:active {
+      background: var(--color-active-fill, #303030);
+    }
     .result-kind {
       flex: none;
-      width: 64px;
+      min-width: 52px;
       overflow: hidden;
+      margin-top: 1px;
+      padding: 3px 6px;
+      border-radius: 2px;
+      background: var(--color-info-fill, #31445f);
+      font-size: 11px;
       text-overflow: ellipsis;
       white-space: nowrap;
       color: var(--color-info-contrast, #82b1ff);
     }
     .result-name {
+      flex: none;
+      max-width: 180px;
       overflow: hidden;
+      margin-top: 3px;
       font-weight: 600;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -121,20 +176,85 @@ const definition = {
       flex: 1;
       min-width: 0;
       flex-direction: column;
-      margin-left: 12px;
     }
     .result-path {
       overflow: hidden;
       color: var(--color-normal-contrast-weak, #aaa);
+      font-size: 11px;
+      line-height: 16px;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .result-node-path {
+    .result-node-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .result-node-entry {
+      display: flex;
+      align-items: flex-start;
+      min-width: 0;
+    }
+    .result-node-number {
+      flex: none;
+      width: 20px;
+      padding-top: 4px;
+      color: var(--color-normal-contrast-weak, #aaa);
+      font-size: 11px;
+      line-height: 16px;
+      text-align: right;
+    }
+    .result-node-chain {
+      display: flex;
+      min-width: 0;
+      flex-direction: column;
+      gap: 4px;
+      margin-left: 7px;
+    }
+    .result-node-level {
+      position: relative;
+      display: flex;
+      min-height: 24px;
+      align-items: center;
+      margin-left: calc(var(--node-depth, 0) * 20px);
+    }
+    .result-node-level:not(:first-child)::before {
+      position: absolute;
+      top: -6px;
+      left: -11px;
+      width: 8px;
+      height: 18px;
+      border-bottom: 1px solid var(--color-normal-border, #555);
+      border-left: 1px solid var(--color-normal-border, #555);
+      content: '';
+    }
+    .result-node-level:not(:first-child)::after {
+      position: absolute;
+      top: 3px;
+      left: -5px;
+      color: var(--color-normal-contrast-weak, #aaa);
+      content: '›';
+      font-size: 12px;
+      line-height: 16px;
+    }
+    .result-node-box {
+      display: block;
+      max-width: 100%;
       overflow: hidden;
-      margin-top: 2px;
-      color: var(--color-success-contrast, #67c23a);
+      padding: 3px 8px;
+      border: 1px solid var(--color-normal-border, #555);
+      border-radius: 3px;
+      background: var(--color-normal-fill, #242424);
+      color: var(--color-normal-contrast, #d7d7d7);
+      font-size: 11px;
+      line-height: 16px;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+    .result-node-level:first-child .result-node-box {
+      border-color: var(--color-info-contrast, #82b1ff);
+      background: var(--color-info-fill, #31445f);
     }
     .result-node-title {
       margin-top: 6px;
@@ -257,6 +377,7 @@ const definition = {
       const target = results.target;
       if (target) {
         this.$.target.textContent = `${target.name || t('unnamed_asset')}${target.url ? `  (${target.url})` : ''}`;
+        this.$.target.title = this.$.target.textContent;
       }
       if (!results.append || newScan) {
         this._scanResults = [];
@@ -340,6 +461,7 @@ const definition = {
       name.className = 'result-name';
       name.textContent = result.name || t('unnamed');
       item.appendChild(name);
+      item.setAttribute('aria-label', `${kind.textContent} ${name.textContent}`);
 
       const details = document.createElement('span');
       details.className = 'result-details';
@@ -347,6 +469,7 @@ const definition = {
       const filePath = document.createElement('span');
       filePath.className = 'result-path';
       filePath.textContent = result.path || result.url || '';
+      filePath.title = filePath.textContent;
       details.appendChild(filePath);
 
       if (Array.isArray(result.nodePaths) && result.nodePaths.length > 0) {
@@ -355,13 +478,37 @@ const definition = {
         nodeTitle.textContent = t('node_paths');
         details.appendChild(nodeTitle);
 
+        const nodeList = document.createElement('div');
+        nodeList.className = 'result-node-list';
         result.nodePaths.forEach((path, pathIndex) => {
-          const nodePath = document.createElement('span');
-          nodePath.className = 'result-node-path';
-          nodePath.textContent = `${pathIndex + 1}. ${path}`;
-          nodePath.title = nodePath.textContent;
-          details.appendChild(nodePath);
+          const entry = document.createElement('div');
+          entry.className = 'result-node-entry';
+
+          const number = document.createElement('span');
+          number.className = 'result-node-number';
+          number.textContent = `${pathIndex + 1}.`;
+          entry.appendChild(number);
+
+          const chain = document.createElement('div');
+          chain.className = 'result-node-chain';
+          const segments = String(path).split('/').filter(Boolean);
+          segments.forEach((segment, depth) => {
+            const level = document.createElement('div');
+            level.className = 'result-node-level';
+            level.setAttribute('style', `--node-depth: ${depth};`);
+
+            const box = document.createElement('span');
+            box.className = 'result-node-box';
+            box.textContent = segment;
+            box.title = String(path);
+            level.appendChild(box);
+            chain.appendChild(level);
+          });
+
+          entry.appendChild(chain);
+          nodeList.appendChild(entry);
         });
+        details.appendChild(nodeList);
       }
       item.appendChild(details);
       return item;
