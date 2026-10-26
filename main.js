@@ -2,14 +2,19 @@
 
 const Fs = require('fs');
 const FileSystem = Fs.promises || {
-  readdir(filePath) {
+  readdir(filePath, options) {
     return new Promise((resolve, reject) => {
-      Fs.readdir(filePath, (error, entries) => (error ? reject(error) : resolve(entries)));
+      Fs.readdir(filePath, options, (error, entries) => (error ? reject(error) : resolve(entries)));
     });
   },
   stat(filePath) {
     return new Promise((resolve, reject) => {
       Fs.stat(filePath, (error, result) => (error ? reject(error) : resolve(result)));
+    });
+  },
+  realpath(filePath) {
+    return new Promise((resolve, reject) => {
+      Fs.realpath(filePath, (error, result) => (error ? reject(error) : resolve(result)));
     });
   },
   readFile(filePath, encoding) {
@@ -240,37 +245,42 @@ async function scanProject(target, scanId) {
   }
 
   const startedAt = Date.now();
-  const candidates = [];
   publishScanProgress(scanId, target, startedAt, 'collecting', 0, 0, [], []);
-  const collected = await collectResourceFiles(
-    assetsRoot,
-    candidates,
-    scanId,
-    (count) => {
-      if (count % PROGRESS_FILE_INTERVAL === 0) {
-        publishScanProgress(scanId, target, startedAt, 'collecting', count, 0, [], []);
-      }
-    },
-  );
-  if (!collected || !isCurrentScan(scanId)) {
-    return null;
-  }
-
   const results = [];
   const dependencies = await collectImportedReferences(target, assetsRoot);
+  const traversal = {
+    assetsRoot,
+    scanId,
+    directories: new Map(),
+    priorities: new Map(),
+    scannedDirectories: new Set(),
+  };
+  let scanned = 0;
+  let targetPath = target.file;
   let pendingResults = [];
-  publishScanProgress(scanId, target, startedAt, 'scanning', 0, candidates.length, results, pendingResults);
-
-  for (let index = 0; index < candidates.length; index += 1) {
-    if (!isCurrentScan(scanId)) {
-      return null;
+  let lastPublished = -1;
+  function flushProgress(total = 0) {
+    if (scanned === lastPublished) {
+      return;
     }
-    if (index % RESULT_BATCH_SIZE === 0) {
+    publishScanProgress(scanId, target, startedAt, 'scanning', scanned, total, results, pendingResults);
+    pendingResults = [];
+    lastPublished = scanned;
+  }
+  flushProgress();
+
+  async function scanFile(file) {
+    if (!isCurrentScan(scanId)) {
+      return;
+    }
+    if (scanned % RESULT_BATCH_SIZE === 0) {
       await yieldToEventLoop();
     }
+    if (!isCurrentScan(scanId)) {
+      return;
+    }
 
-    const file = candidates[index];
-    if (Path.resolve(file) !== Path.resolve(target.file)) {
+    if (Path.relative(file, targetPath) !== '') {
       const imported = dependencies.files.has(Path.resolve(file));
       const needsNodePaths = isNodePathResource(file);
       const content = imported && !needsNodePaths ? '' : await readTextFile(file);
@@ -285,28 +295,64 @@ async function scanProject(target, scanId) {
       }
     }
 
+    scanned += 1;
     if (
       pendingResults.length >= RESULT_BATCH_SIZE ||
-      (index + 1) % PROGRESS_FILE_INTERVAL === 0 ||
-      index + 1 === candidates.length
+      scanned % PROGRESS_FILE_INTERVAL === 0
     ) {
-      publishScanProgress(
-        scanId,
-        target,
-        startedAt,
-        'scanning',
-        index + 1,
-        candidates.length,
-        results,
-        pendingResults,
-      );
-      pendingResults = [];
+      flushProgress();
+    }
+  }
+  function flushDirectory() {
+    if (pendingResults.length > 0) {
+      flushProgress();
     }
   }
 
+  // 先沿目标目录逐级向外扩展；其他 bundle 留到优先级阶段。
+  const localDirectories = [];
+  if (target.file && isWithinDirectory(assetsRoot, target.file)) {
+    let directory;
+    try {
+      const realRoot = await FileSystem.realpath(assetsRoot);
+      const realDirectory = await FileSystem.realpath(Path.dirname(target.file));
+      // 保留项目根路径形式（包括 Windows 短路径），仅规范化目录的相对路径。
+      directory = Path.join(assetsRoot, Path.relative(realRoot, realDirectory));
+      targetPath = Path.join(directory, Path.basename(target.file));
+    } catch (error) {
+      // 目标目录已移动或删除时，仍继续全项目查找。
+      directory = '';
+    }
+    while (directory && isWithinDirectory(assetsRoot, directory)) {
+      localDirectories.push(directory);
+      if (await getBundlePriority(directory, traversal) !== null || directory === assetsRoot) {
+        break;
+      }
+      directory = Path.dirname(directory);
+    }
+  }
+  const localRoot = localDirectories[localDirectories.length - 1];
+  for (const directory of localDirectories) {
+    if (!await collectResourceFiles(directory, traversal, scanFile, flushDirectory, localRoot)) {
+      return null;
+    }
+  }
+
+  const bundles = [];
+  await collectBundleRoots(assetsRoot, traversal, bundles);
+  bundles.sort((left, right) => right.priority - left.priority || left.path.localeCompare(right.path));
+  for (const bundle of bundles) {
+    if (!await collectResourceFiles(bundle.path, traversal, scanFile, flushDirectory, bundle.path)) {
+      return null;
+    }
+  }
+  if (!await collectResourceFiles(assetsRoot, traversal, scanFile, flushDirectory)) {
+    return null;
+  }
   if (!isCurrentScan(scanId)) {
     return null;
   }
+  flushProgress(scanned);
   results.sort((left, right) => left.path.localeCompare(right.path));
   return {
     ok: true,
@@ -314,7 +360,7 @@ async function scanProject(target, scanId) {
     scanId,
     target: withoutInternalFields(target),
     results,
-    scanned: candidates.length,
+    scanned,
     found: results.length,
     durationMs: Date.now() - startedAt,
     error: '',
@@ -322,60 +368,123 @@ async function scanProject(target, scanId) {
   };
 }
 
-async function collectResourceFiles(currentPath, output, scanId, onCollected) {
-  if (!isCurrentScan(scanId)) {
-    return false;
+function isWithinDirectory(root, file) {
+  const relative = Path.relative(root, file);
+  return relative !== '..' && !relative.startsWith(`..${Path.sep}`) && !Path.isAbsolute(relative);
+}
+
+async function getBundlePriority(directory, traversal) {
+  if (traversal.priorities.has(directory)) {
+    return traversal.priorities.get(directory);
   }
-
-  let entries;
-  try {
-    entries = await FileSystem.readdir(currentPath);
-  } catch (error) {
-    console.warn(`[${EXTENSION_NAME}] ${t('read_directory_failed', { path: currentPath })}`, error);
-    return true;
-  }
-
-  for (let index = 0; index < entries.length; index += 1) {
-    if (!isCurrentScan(scanId)) {
-      return false;
-    }
-    if (index % RESULT_BATCH_SIZE === 0) {
-      await yieldToEventLoop();
-    }
-
-    const entry = entries[index];
-    const fullPath = Path.join(currentPath, entry);
-    let stat;
+  let priority = null;
+  if (directory === Path.join(traversal.assetsRoot, 'resources')) {
+    priority = 8;
+  } else if (directory !== traversal.assetsRoot) {
     try {
-      stat = await FileSystem.stat(fullPath);
+      const meta = JSON.parse(await FileSystem.readFile(`${directory}.meta`, 'utf8'));
+      const data = meta.userData;
+      if (data && data.isBundle) {
+        priority = Number.isFinite(data.priority) ? data.priority : 0;
+      }
     } catch (error) {
-      console.warn(`[${EXTENSION_NAME}] ${t('stat_failed', { path: fullPath })}`, error);
-      continue;
+      if (error.code !== 'ENOENT') {
+        console.warn(`[${EXTENSION_NAME}] ${t('read_meta_failed', { path: `${directory}.meta` })}`, error);
+      }
     }
+  }
+  traversal.priorities.set(directory, priority);
+  return priority;
+}
 
-    if (stat.isDirectory()) {
-      if (entry === '.git' || entry === 'library' || entry === 'temp') {
+async function readResourceDirectory(directory, traversal) {
+  if (traversal.directories.has(directory)) {
+    return traversal.directories.get(directory);
+  }
+  const entries = [];
+  try {
+    const children = await FileSystem.readdir(directory, { withFileTypes: true });
+    for (const child of children) {
+      let isDirectory = child.isDirectory();
+      if (child.isSymbolicLink()) {
+        try {
+          isDirectory = (await FileSystem.stat(Path.join(directory, child.name))).isDirectory();
+        } catch (error) {
+          console.warn(`[${EXTENSION_NAME}] ${t('stat_failed', { path: Path.join(directory, child.name) })}`, error);
+          continue;
+        }
+      }
+      if (isDirectory && (child.name === '.git' || child.name === 'library' || child.name === 'temp')) {
         continue;
       }
+      if (isDirectory || Path.extname(child.name).toLowerCase() !== '.meta') {
+        entries.push({ name: child.name, isDirectory });
+      }
+    }
+    entries.sort((left, right) => Number(left.isDirectory) - Number(right.isDirectory) || left.name.localeCompare(right.name));
+  } catch (error) {
+    console.warn(`[${EXTENSION_NAME}] ${t('read_directory_failed', { path: directory })}`, error);
+  }
+  traversal.directories.set(directory, entries);
+  return entries;
+}
+
+async function collectBundleRoots(directory, traversal, output) {
+  if (!isCurrentScan(traversal.scanId)) {
+    return;
+  }
+  await yieldToEventLoop();
+  const priority = await getBundlePriority(directory, traversal);
+  if (priority !== null) {
+    output.push({ path: directory, priority });
+  }
+  const entries = await readResourceDirectory(directory, traversal);
+  for (const entry of entries) {
+    if (!isCurrentScan(traversal.scanId)) {
+      return;
+    }
+    if (entry.isDirectory) {
+      await collectBundleRoots(Path.join(directory, entry.name), traversal, output);
+    }
+  }
+}
+
+async function collectResourceFiles(currentPath, traversal, onFile, onDirectoryComplete, bundleRoot) {
+  if (!isCurrentScan(traversal.scanId)) {
+    return false;
+  }
+  if (traversal.scannedDirectories.has(currentPath)) {
+    return true;
+  }
+  if (currentPath !== bundleRoot && await getBundlePriority(currentPath, traversal) !== null) {
+    return true;
+  }
+  traversal.scannedDirectories.add(currentPath);
+  const entries = await readResourceDirectory(currentPath, traversal);
+
+  for (const entry of entries) {
+    if (!isCurrentScan(traversal.scanId)) {
+      return false;
+    }
+    const fullPath = Path.join(currentPath, entry.name);
+    if (entry.isDirectory) {
+      onDirectoryComplete();
       const nestedCompleted = await collectResourceFiles(
         fullPath,
-        output,
-        scanId,
-        onCollected,
+        traversal,
+        onFile,
+        onDirectoryComplete,
+        bundleRoot,
       );
       if (!nestedCompleted) {
         return false;
       }
-      continue;
-    }
-
-    const extension = Path.extname(entry).toLowerCase();
-    if (extension !== '.meta') {
-      output.push(fullPath);
-      onCollected(output.length);
+    } else {
+      await onFile(fullPath);
     }
   }
-  return true;
+  onDirectoryComplete();
+  return isCurrentScan(traversal.scanId);
 }
 
 async function readTextFile(file) {
