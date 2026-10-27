@@ -59,7 +59,7 @@ test('extension description, window title and extension menu labels resolve in b
 });
 
 test('asset context menu follows the editor language and still starts the reference scan', async () => {
-    for (const [language, expected] of [['zh', '查找引用'], ['en', 'Find References']]) {
+    for (const [language, expected] of [['zh', '静态引用查找器 → 查找引用'], ['en', 'Static Reference Finder → Find References']]) {
         const calls = [];
         const menuModule = { exports: {} };
         Vm.runInNewContext(Fs.readFileSync(Path.join(__dirname, '../assets-menu.js'), 'utf8'), {

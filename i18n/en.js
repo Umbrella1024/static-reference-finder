@@ -1,6 +1,22 @@
 'use strict';
 
 module.exports = {
+    context_action: '{plugin} → {action}',
+    move_to_folder: 'Move Files to Target Folder',
+    move_choose_folder: 'Choose Target Folder (inside project assets)',
+    move_no_files: 'Select resource files to move first.',
+    move_invalid_folder: 'Choose an imported, writable folder inside the current project assets.',
+    move_asset_missing: 'The resource does not exist or has not been imported.',
+    move_invalid_asset: 'Only writable resource files inside project assets are supported. Folders and sub-assets cannot be moved.',
+    move_no_result: 'AssetDB did not report a successful move. Check the current resource path.',
+    move_unverified: 'The latest path could not be verified by UUID. The resource may have moved; check the Assets panel.',
+    move_success: 'Move Succeeded',
+    move_failed: 'Move Failed',
+    move_partial: 'Some Files Could Not Be Moved',
+    move_summary: '{success} succeeded, {failed} failed.',
+    move_success_line: '{from}\n→ {to}',
+    move_unchanged_line: 'Already in the target folder: {to}',
+    move_failure_line: '{from}\nReason: {error}',
     find_duplicates: 'Find Duplicate Resources in Current Project',
     duplicate_title: 'Duplicate Resource Finder',
     duplicate_scope: 'Check resources with identical content in the current project assets',

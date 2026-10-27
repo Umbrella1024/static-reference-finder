@@ -24,7 +24,14 @@ const FileSystem = Fs.promises || {
   },
 };
 const Path = require('path');
+// Creator 重载入口时，确保本插件的子模块也使用磁盘上的最新实现。
+if (require.cache && typeof require.resolve === 'function') {
+  ['./resource-mover', './duplicate-scanner', './localization', './i18n/zh', './i18n/en', './package.json'].forEach((name) => {
+    delete require.cache[require.resolve(name)];
+  });
+}
 const DuplicateScanner = require('./duplicate-scanner');
+const ResourceMover = require('./resource-mover');
 const t = require('./localization').createTranslator(typeof Editor === 'undefined' ? null : Editor);
 
 const EXTENSION_NAME = 'static-reference-finder';
@@ -51,6 +58,9 @@ let latestDuplicateResults = null;
  * Meta 中的 UUID 声明不是引用；二进制/路径依赖由导入记录补全。
  */
 exports.methods = {
+  async moveAssetsToFolder(assets) {
+    return ResourceMover.moveAssets(Editor, assets);
+  },
   async findDuplicateResources() {
     return findDuplicateResources();
   },
@@ -85,7 +95,7 @@ exports.methods = {
 };
 
 exports.load = function load() {
-  console.log(`[${EXTENSION_NAME}] loaded`);
+  console.log(`[${EXTENSION_NAME}] loaded v${require('./package.json').version}`);
 };
 
 exports.unload = function unload() {
