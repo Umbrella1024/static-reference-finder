@@ -7,9 +7,20 @@
   "editor": ">=3.0.0",
   "main": "./main.js",
   "scripts": {
-    "check": "node ./scripts/smoke-check.js && node --test ./scripts/panel.test.js ./scripts/scanner.test.js ./scripts/localization.test.js"
+    "check": "node ./scripts/smoke-check.js && node --test ./scripts/panel.test.js ./scripts/scanner.test.js ./scripts/localization.test.js ./scripts/duplicates.test.js ./scripts/duplicate-integration.test.js ./scripts/duplicate-panel.test.js"
   },
   "panels": {
+    "duplicates": {
+      "title": "i18n:static-reference-finder.duplicate_title",
+      "type": "simple",
+      "main": "duplicate-panel.js",
+      "size": {
+        "min-width": 480,
+        "min-height": 320,
+        "width": 820,
+        "height": 600
+      }
+    },
     "results": {
       "title": "i18n:static-reference-finder.title",
       "type": "dockable",
@@ -28,6 +39,11 @@
         "path": "i18n:menu.extension/i18n:static-reference-finder.title",
         "label": "i18n:static-reference-finder.find_selected",
         "message": "findReferencesFromSelection"
+      },
+      {
+        "path": "i18n:menu.extension/i18n:static-reference-finder.title",
+        "label": "i18n:static-reference-finder.find_duplicates",
+        "message": "findDuplicateResources"
       }
     ],
     "assets": {
@@ -37,6 +53,12 @@
       }
     },
     "messages": {
+      "findDuplicateResources": {
+        "methods": ["findDuplicateResources"]
+      },
+      "getLatestDuplicateResults": {
+        "methods": ["getLatestDuplicateResults"]
+      },
       "findReferences": {
         "methods": [
           "findReferences"

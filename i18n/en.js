@@ -1,6 +1,17 @@
 'use strict';
 
 module.exports = {
+    find_duplicates: 'Find Duplicate Resources in Current Project',
+    duplicate_title: 'Duplicate Resource Finder',
+    duplicate_scope: 'Check resources with identical content in the current project assets',
+    duplicate_collecting: 'Collecting resources: {scanned} files',
+    duplicate_hashing: 'Checking file content: {hashed} files read, {scanned} resources collected',
+    duplicate_comparing: 'Confirming identical content: {processed} files compared, {groups} groups found',
+    duplicate_completed: 'Completed: {scanned} resources scanned ({duration} ms)',
+    duplicate_summary: '{groups} duplicate groups, {files} files; keeping one copy per group could save about {size}',
+    duplicate_group: '{index}. {name} ({count} copies, {size} each)',
+    duplicate_empty: 'No duplicate resources with identical content found.',
+    duplicate_skipped: '{count} files or directories could not be checked. Results may be incomplete.',
     title: 'Static Reference Finder',
     description: 'Find static references across all resource types',
     find_references: 'Find References',

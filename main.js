@@ -24,11 +24,14 @@ const FileSystem = Fs.promises || {
   },
 };
 const Path = require('path');
+const DuplicateScanner = require('./duplicate-scanner');
 const t = require('./localization').createTranslator(typeof Editor === 'undefined' ? null : Editor);
 
 const EXTENSION_NAME = 'static-reference-finder';
 const PANEL_NAME = `${EXTENSION_NAME}.results`;
 const RESULTS_BROADCAST = `${EXTENSION_NAME}:results`;
+const DUPLICATE_PANEL_NAME = `${EXTENSION_NAME}.duplicates`;
+const DUPLICATE_BROADCAST = `${EXTENSION_NAME}:duplicates`;
 const ASSET_DB_ROOT_URL = 'db://assets';
 const RESULT_BATCH_SIZE = 10;
 const PROGRESS_FILE_INTERVAL = 100;
@@ -38,6 +41,8 @@ let activeScanId = 0;
 
 let latestTarget = null;
 let latestResults = createEmptyResults();
+let duplicateScanId = 0;
+let latestDuplicateResults = null;
 
 /**
  * 静态引用查找器主进程。
@@ -46,6 +51,12 @@ let latestResults = createEmptyResults();
  * Meta 中的 UUID 声明不是引用；二进制/路径依赖由导入记录补全。
  */
 exports.methods = {
+  async findDuplicateResources() {
+    return findDuplicateResources();
+  },
+  async getLatestDuplicateResults() {
+    return latestDuplicateResults || findDuplicateResources();
+  },
   async findReferences(assetInfo) {
     return findReferences(assetInfo);
   },
@@ -78,10 +89,42 @@ exports.load = function load() {
 };
 
 exports.unload = function unload() {
+  duplicateScanId += 1;
+  latestDuplicateResults = null;
   activeScanId += 1;
   latestTarget = null;
   latestResults = createEmptyResults();
 };
+
+async function findDuplicateResources() {
+  const scanId = ++duplicateScanId;
+  latestDuplicateResults = {
+    scanId, ok: false, scanning: true, phase: 'collecting', groups: [],
+    scanned: 0, hashed: 0, processed: 0, duplicateFiles: 0, reclaimableBytes: 0,
+    skipped: 0, warnings: [], error: '', durationMs: 0,
+  };
+  function publish(payload) {
+    if (scanId !== duplicateScanId) return;
+    latestDuplicateResults = Object.assign({}, latestDuplicateResults, payload, { scanId });
+    if (Editor.Message && typeof Editor.Message.broadcast === 'function') {
+      Editor.Message.broadcast(DUPLICATE_BROADCAST, latestDuplicateResults);
+    } else if (Editor.Ipc && typeof Editor.Ipc.sendToPanel === 'function') {
+      Editor.Ipc.sendToPanel(DUPLICATE_PANEL_NAME, 'set-results', latestDuplicateResults);
+    }
+  }
+  try {
+    if (Editor.Panel && typeof Editor.Panel.open === 'function') Editor.Panel.open(DUPLICATE_PANEL_NAME);
+    publish({});
+    const result = await DuplicateScanner.scanDuplicates(Path.join(Editor.Project.path, 'assets'), {
+      isCurrent: () => scanId === duplicateScanId,
+      onProgress: (payload) => publish(Object.assign({}, payload, { scanning: true, ok: false })),
+    });
+    if (result) publish(Object.assign({}, result, { scanning: false, ok: true }));
+  } catch (error) {
+    publish({ scanning: false, ok: false, error: error.message || String(error) });
+  }
+  return latestDuplicateResults;
+}
 
 async function findReferences(assetInfo) {
   const scanId = activeScanId + 1;
