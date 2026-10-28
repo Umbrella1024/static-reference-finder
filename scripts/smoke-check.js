@@ -33,7 +33,7 @@ assert(main.includes('requestLegacyAssetDb'), '未提供旧版 AssetDB 兼容查
 assert(main.includes('Editor.Ipc.sendToPanel'), '未提供旧版打开/面板通信兼容');
 assert(menu.includes('Editor.Ipc.sendToMain'), '资源菜单未提供旧版消息兼容');
 assert(panel.includes('Editor.Ipc.sendToMain'), '结果面板未提供旧版消息兼容');
-assert(menu.includes("requestExtension('findReferences', assetInfo)"), '资源右键菜单未连接扫描方法');
+assert(menu.includes("requestExtension('findReferences',"), '资源右键菜单未连接扫描方法');
 assert(panel.includes("requestExtension('openResult', result)"), '结果项未连接打开方法');
 assert(panel.includes('addBroadcastListener'), '面板未监听扫描结果');
 assert(main.includes('FileSystem.readdir'), '未使用异步目录读取');

@@ -4,28 +4,53 @@ const EXTENSION_NAME = 'static-reference-finder';
 const t = require('./localization').createTranslator(typeof Editor === 'undefined' ? null : Editor);
 
 /**
- * 为资源管理器中的文件增加“查找引用”菜单。
+ * 为资源管理器中的文件增加带插件名前缀的引用查询和移动菜单。
  *
  * Cocos Creator 2.x/3.x 都会把当前资源信息传入这个回调；主进程扫描只依赖
  * uuid/file/url 三个字段，因此不会绑定某一种具体资源类型。
  */
 exports.onAssetMenu = function onAssetMenu(assetInfo) {
-  if (!isFileAsset(assetInfo)) {
+  const assets = Array.isArray(assetInfo) ? assetInfo : [assetInfo];
+  const first = assets[0];
+  if (!isFileAsset(first)) {
     return [];
+  }
+  let selectedAssets = assets.slice();
+  if (assets.length === 1 && Editor.Selection && typeof Editor.Selection.getSelected === 'function') {
+    const selected = Editor.Selection.getSelected('asset');
+    if (Array.isArray(selected) && selected.includes(first.uuid)) {
+      selectedAssets = selected.map((uuid) => ({ uuid }));
+    }
   }
 
   return [
     {
-      label: t('find_references'),
+      label: contextLabel('find_references'),
       enabled: true,
       click() {
-        return requestExtension('findReferences', assetInfo).catch((error) => {
+        return requestExtension('findReferences', first).catch((error) => {
           console.error(`[${EXTENSION_NAME}] ${t('find_failed')}`, error);
+        });
+      },
+    },
+    {
+      label: contextLabel('move_to_folder'),
+      enabled: !first.readonly && !(first.uuid || '').includes('@'),
+      click() {
+        return requestExtension('moveAssetsToFolder', selectedAssets).catch((error) => {
+          if (Editor.Dialog && typeof Editor.Dialog.error === 'function') {
+            return Editor.Dialog.error(t('move_failed'), { title: t('title'), detail: error.message || String(error) });
+          }
+          console.error(`[${EXTENSION_NAME}] ${t('move_failed')}`, error);
         });
       },
     },
   ];
 };
+
+function contextLabel(action) {
+  return t('context_action', { plugin: t('title'), action: t(action) });
+}
 
 function isFileAsset(assetInfo) {
   if (!assetInfo || assetInfo.isDirectory) {

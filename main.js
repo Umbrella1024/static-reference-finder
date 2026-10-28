@@ -24,7 +24,14 @@ const FileSystem = Fs.promises || {
   },
 };
 const Path = require('path');
+// Creator 重载入口时，确保本插件的子模块也使用磁盘上的最新实现。
+if (require.cache && typeof require.resolve === 'function') {
+  ['./resource-mover', './duplicate-scanner', './localization', './i18n/zh', './i18n/en', './package.json'].forEach((name) => {
+    delete require.cache[require.resolve(name)];
+  });
+}
 const DuplicateScanner = require('./duplicate-scanner');
+const ResourceMover = require('./resource-mover');
 const t = require('./localization').createTranslator(typeof Editor === 'undefined' ? null : Editor);
 
 const EXTENSION_NAME = 'static-reference-finder';
@@ -43,6 +50,9 @@ let latestTarget = null;
 let latestResults = createEmptyResults();
 let duplicateScanId = 0;
 let latestDuplicateResults = null;
+let moveTaskId = Date.now();
+let moveRunning = false;
+let latestMoveResults = null;
 
 /**
  * 静态引用查找器主进程。
@@ -51,6 +61,49 @@ let latestDuplicateResults = null;
  * Meta 中的 UUID 声明不是引用；二进制/路径依赖由导入记录补全。
  */
 exports.methods = {
+  async moveAssetsToFolder(assets) {
+    const open = () => {
+      if (!Editor.Panel || typeof Editor.Panel.open !== 'function') return;
+      Promise.resolve().then(() => Editor.Panel.open(`${EXTENSION_NAME}.moves`)).catch((error) => {
+        console.error(`[${EXTENSION_NAME}] ${t('move_failed')}`, error);
+        if (Editor.Dialog && typeof Editor.Dialog.error === 'function') {
+          return Editor.Dialog.error(t('move_failed'), { title: t('title'), detail: error.message || String(error), buttons: [t('confirm')] });
+        }
+      }).catch((error) => console.error(`[${EXTENSION_NAME}]`, error));
+    };
+    if (moveRunning) {
+      open();
+      return { accepted: false, busy: true, taskId: moveTaskId };
+    }
+    let inputs = Array.isArray(assets) ? assets.slice() : [];
+    if (inputs.length === 1 && Editor.Selection && typeof Editor.Selection.getSelected === 'function') {
+      const selected = Editor.Selection.getSelected('asset');
+      if (Array.isArray(selected) && selected.includes(inputs[0].uuid)) inputs = selected.map((uuid) => ({ uuid }));
+    }
+    const taskId = ++moveTaskId;
+    let revision = 0;
+    moveRunning = true;
+    const publish = (payload) => {
+      latestMoveResults = Object.assign({}, latestMoveResults, payload, { taskId, revision: ++revision });
+      if (Editor.Message && typeof Editor.Message.broadcast === 'function') {
+        Editor.Message.broadcast(`${EXTENSION_NAME}:moves`, latestMoveResults);
+      }
+    };
+    publish({ running: true, phase: 'choosing', total: inputs.length, index: 0, current: '', results: [], report: null, error: '' });
+    // 菜单消息立即应答；任务结果由独立窗口读取和订阅，不依赖长时间的 IPC 回调。
+    ResourceMover.moveAssets(Editor, inputs, { showResult: false, onProgress: publish }).then((result) => {
+      publish(Object.assign({}, result, { running: false, phase: result.canceled ? 'canceled' : 'completed' }));
+      if (!result.canceled) open();
+    }).catch((error) => {
+      publish({ running: false, phase: 'completed', error: error.message || String(error) });
+      open();
+    }).finally(() => { moveRunning = false; });
+    open();
+    return { accepted: true, count: inputs.length, taskId };
+  },
+  async getLatestMoveResults() {
+    return latestMoveResults;
+  },
   async findDuplicateResources() {
     return findDuplicateResources();
   },
@@ -85,7 +138,7 @@ exports.methods = {
 };
 
 exports.load = function load() {
-  console.log(`[${EXTENSION_NAME}] loaded`);
+  console.log(`[${EXTENSION_NAME}] loaded v${require('./package.json').version}`);
 };
 
 exports.unload = function unload() {
