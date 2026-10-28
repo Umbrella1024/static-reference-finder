@@ -15,6 +15,13 @@ exports.onAssetMenu = function onAssetMenu(assetInfo) {
   if (!isFileAsset(first)) {
     return [];
   }
+  let selectedAssets = assets.slice();
+  if (assets.length === 1 && Editor.Selection && typeof Editor.Selection.getSelected === 'function') {
+    const selected = Editor.Selection.getSelected('asset');
+    if (Array.isArray(selected) && selected.includes(first.uuid)) {
+      selectedAssets = selected.map((uuid) => ({ uuid }));
+    }
+  }
 
   return [
     {
@@ -30,13 +37,6 @@ exports.onAssetMenu = function onAssetMenu(assetInfo) {
       label: contextLabel('move_to_folder'),
       enabled: !first.readonly && !(first.uuid || '').includes('@'),
       click() {
-        let selectedAssets = assets;
-        if (assets.length === 1 && Editor.Selection && typeof Editor.Selection.getSelected === 'function') {
-          const selected = Editor.Selection.getSelected('asset');
-          if (Array.isArray(selected) && selected.includes(first.uuid)) {
-            selectedAssets = selected.map((uuid) => ({ uuid }));
-          }
-        }
         return requestExtension('moveAssetsToFolder', selectedAssets).catch((error) => {
           if (Editor.Dialog && typeof Editor.Dialog.error === 'function') {
             return Editor.Dialog.error(t('move_failed'), { title: t('title'), detail: error.message || String(error) });

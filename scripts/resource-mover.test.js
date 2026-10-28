@@ -51,7 +51,8 @@ function fixture(t) {
                     Fs.renameSync(source.file, file);
                     const moved = Object.assign({}, source, { file, url });
                     records.set(uuid, moved);
-                    return moved;
+                    // Creator 的移动消息可能正常完成但不返回 AssetInfo。
+                    return undefined;
                 }
                 throw new Error(`Unexpected request: ${method}`);
             },
@@ -59,7 +60,7 @@ function fixture(t) {
     };
     const entry = Path.join(__dirname, '../resource-mover.js');
     const module = { exports: {} };
-    Vm.runInNewContext(Fs.readFileSync(entry, 'utf8'), { module, exports: module.exports, require: createRequire(entry) });
+    Vm.runInNewContext(Fs.readFileSync(entry, 'utf8'), { module, exports: module.exports, require: createRequire(entry), setTimeout, clearTimeout });
     function write(name, data = name) {
         const file = Path.join(assets, name);
         Fs.mkdirSync(Path.dirname(file), { recursive: true });
@@ -71,7 +72,7 @@ function fixture(t) {
         records.set(uuid, info);
         return { uuid };
     }
-    return { root, assets, destination, editor, records, dialogs, moves, rejected, write, asset, move: (inputs) => module.exports.moveAssets(editor, inputs) };
+    return { root, assets, destination, editor, records, dialogs, moves, rejected, write, asset, move: (inputs, options) => module.exports.moveAssets(editor, inputs, Object.assign({ verificationTimeoutMs: 100 }, options)) };
 }
 
 test('moves multiple files through AssetDB with _1 naming, preserving UUIDs and showing actual latest paths', async (t) => {
@@ -165,10 +166,108 @@ test('uses occupied directories and orphaned Meta names when allocating a free f
     Assert.equal(p.moves[0].url, 'db://assets/destination/icon_2.png');
 });
 
-test('does not report a planned path as success when AssetDB returns no moved asset', async (t) => {
+test('an empty move response is still failure if the UUID remains at its original path', async (t) => {
     const p = fixture(t);
     const originalRequest = p.editor.Message.request;
     p.editor.Message.request = async (channel, method, ...args) => method === 'move-asset' ? null : originalRequest(channel, method, ...args);
+    const result = await p.move([p.asset('a', 'a.png')]);
+    Assert.equal(result.ok, false);
+    Assert.equal(p.dialogs[0].type, 'error');
+});
+
+test('confirms successful moves by UUID even when the move service returns undefined', async (t) => {
+    const p = fixture(t);
+    const result = await p.move([p.asset('original-uuid', 'source/icon.png')]);
+    Assert.equal(result.ok, true);
+    Assert.equal(result.results[0].uuid, 'original-uuid');
+    Assert.equal(result.results[0].to, 'db://assets/destination/icon.png');
+    Assert.equal(Fs.existsSync(Path.join(p.assets, 'source/icon.png')), false);
+    Assert.equal(Fs.existsSync(Path.join(p.destination, 'icon.png')), true);
+    Assert.equal(p.dialogs[0].type, 'info');
+});
+
+test('returns a complete result report without opening a main-process dialog when requested by the panel', async (t) => {
+    const p = fixture(t);
+    const result = await p.move([p.asset('a', 'source/a.png'), p.asset('b', 'source/b.png')], { showResult: false });
+    Assert.equal(result.ok, true);
+    Assert.equal(p.dialogs.length, 0);
+    Assert.equal(result.report.type, 'info');
+    Assert.match(result.report.options.detail, /destination\/a.png/);
+    Assert.match(result.report.options.detail, /destination\/b.png/);
+    Assert.deepEqual(Array.from(result.report.options.buttons), ['确定']);
+});
+
+test('captures the main-process multi-selection before opening the target chooser', async (t) => {
+    const p = fixture(t);
+    const first = p.asset('a', 'source/a.png');
+    p.asset('b', 'source/b.png');
+    const selected = ['a', 'b'];
+    p.editor.Selection = { getSelected: () => selected };
+    const select = p.editor.Dialog.select;
+    p.editor.Dialog.select = async (...args) => { selected.splice(1); return select(...args); };
+    const result = await p.move([first]);
+    Assert.equal(result.ok, true);
+    Assert.deepEqual(p.moves.map((item) => item.uuid), ['a', 'b']);
+});
+
+test('continues a batch and releases the queue when moved files are confirmed before the write reply resolves', async (t) => {
+    const p = fixture(t);
+    const original = p.editor.Message.request;
+    p.editor.Message.request = async (channel, method, ...args) => {
+        const result = await original(channel, method, ...args);
+        if (method === 'move-asset') return new Promise(() => {});
+        return result;
+    };
+    const task = p.move([p.asset('a', 'source/a.png'), p.asset('b', 'source/b.png')]);
+    const outcome = await Promise.race([task, new Promise((resolve) => setTimeout(() => resolve(null), 1000))]);
+    Assert.ok(outcome, 'A confirmed move must not block on an absent write reply');
+    Assert.equal(outcome.ok, true);
+    Assert.equal(outcome.results.length, 2);
+    Assert.equal((await p.move([p.asset('c', 'source/c.png')])).ok, true);
+});
+
+test('a non-responsive asset query ends with a failure report and does not block later operations', async (t) => {
+    const p = fixture(t);
+    const original = p.editor.Message.request;
+    p.editor.Message.request = (channel, method, ...args) => args[0] === 'blocked' ? new Promise(() => {}) : original(channel, method, ...args);
+    const outcome = await Promise.race([p.move([{ uuid: 'blocked' }]), new Promise((resolve) => setTimeout(() => resolve(null), 1000))]);
+    Assert.ok(outcome, 'An unresponsive query must time out');
+    Assert.equal(outcome.ok, false);
+    Assert.equal((await p.move([p.asset('good', 'source/good.png')])).ok, true);
+});
+
+test('a query timeout does not prevent later files in the same batch from moving', async (t) => {
+    const p = fixture(t);
+    const original = p.editor.Message.request;
+    p.editor.Message.request = (channel, method, ...args) => args[0] === 'blocked' ? new Promise(() => {}) : original(channel, method, ...args);
+    const result = await p.move([{ uuid: 'blocked' }, p.asset('good', 'source/good.png')]);
+    Assert.deepEqual(Array.from(result.results, (item) => item.ok), [false, true]);
+});
+
+test('waits for delayed UUID updates after the write response has already resolved', async (t) => {
+    const p = fixture(t);
+    const original = p.editor.Message.request;
+    p.editor.Message.request = async (channel, method, ...args) => {
+        if (method !== 'move-asset') return original(channel, method, ...args);
+        setTimeout(() => original(channel, method, ...args), 25);
+        return null;
+    };
+    const progress = [];
+    const result = await p.move([p.asset('a', 'source/a.png'), p.asset('b', 'source/b.png')], { onProgress: (value) => progress.push(value) });
+    Assert.equal(result.ok, true);
+    Assert.equal(result.results.length, 2);
+    Assert.ok(progress.some((value) => value.phase === 'moving' && value.index === 2 && value.total === 2));
+    Assert.equal(progress[progress.length - 1].results.length, 2);
+});
+
+test('does not claim success when the queried destination file is absent on disk', async (t) => {
+    const p = fixture(t);
+    const originalRequest = p.editor.Message.request;
+    p.editor.Message.request = async (channel, method, ...args) => {
+        if (method !== 'move-asset') return originalRequest(channel, method, ...args);
+        p.records.set('a', { uuid: 'a', url: args[1], file: Path.join(p.destination, 'a.png') });
+        return undefined;
+    };
     const result = await p.move([p.asset('a', 'a.png')]);
     Assert.equal(result.ok, false);
     Assert.equal(p.dialogs[0].type, 'error');

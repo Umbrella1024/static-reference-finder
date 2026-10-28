@@ -1,15 +1,21 @@
 {
   "package_version": 2,
   "name": "static-reference-finder",
-  "version": "1.0.1",
+  "version": "1.0.4",
   "description": "i18n:static-reference-finder.description",
   "author": "Umbrella1024",
   "editor": ">=3.0.0",
   "main": "./main.js",
   "scripts": {
-    "check": "node ./scripts/smoke-check.js && node --test ./scripts/panel.test.js ./scripts/scanner.test.js ./scripts/localization.test.js ./scripts/duplicates.test.js ./scripts/duplicate-integration.test.js ./scripts/duplicate-panel.test.js ./scripts/resource-menu.test.js ./scripts/resource-mover.test.js"
+    "check": "node ./scripts/smoke-check.js && node --test ./scripts/panel.test.js ./scripts/scanner.test.js ./scripts/localization.test.js ./scripts/duplicates.test.js ./scripts/duplicate-integration.test.js ./scripts/duplicate-panel.test.js ./scripts/resource-menu.test.js ./scripts/resource-mover.test.js ./scripts/move-panel.test.js"
   },
   "panels": {
+    "moves": {
+      "title": "i18n:static-reference-finder.move_title",
+      "type": "simple",
+      "main": "move-panel.js",
+      "size": { "min-width": 480, "min-height": 320, "width": 760, "height": 520 }
+    },
     "duplicates": {
       "title": "i18n:static-reference-finder.duplicate_title",
       "type": "simple",
@@ -53,6 +59,7 @@
       }
     },
     "messages": {
+      "getLatestMoveResults": { "methods": ["getLatestMoveResults"] },
       "moveAssetsToFolder": {
         "methods": ["moveAssetsToFolder"]
       },
