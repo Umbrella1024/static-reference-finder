@@ -1,3 +1,2 @@
-node_modules/
-dist/
-.workbuddy/memory
+# 本插件 AI 调试日志、扫描结果和历史源码快照。
+/.ai-artifacts/

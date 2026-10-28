@@ -26,12 +26,13 @@ const FileSystem = Fs.promises || {
 const Path = require('path');
 // Creator 重载入口时，确保本插件的子模块也使用磁盘上的最新实现。
 if (require.cache && typeof require.resolve === 'function') {
-  ['./resource-mover', './duplicate-scanner', './localization', './i18n/zh', './i18n/en', './package.json'].forEach((name) => {
+  ['./resource-mover', './duplicate-scanner', './missing-scanner', './localization', './i18n/zh', './i18n/en', './package.json'].forEach((name) => {
     delete require.cache[require.resolve(name)];
   });
 }
 const DuplicateScanner = require('./duplicate-scanner');
 const ResourceMover = require('./resource-mover');
+const MissingScanner = require('./missing-scanner');
 const t = require('./localization').createTranslator(typeof Editor === 'undefined' ? null : Editor);
 
 const EXTENSION_NAME = 'static-reference-finder';
@@ -53,6 +54,8 @@ let latestDuplicateResults = null;
 let moveTaskId = Date.now();
 let moveRunning = false;
 let latestMoveResults = null;
+let missingScanId = Date.now();
+let latestMissingResults = null;
 
 /**
  * 静态引用查找器主进程。
@@ -61,6 +64,12 @@ let latestMoveResults = null;
  * Meta 中的 UUID 声明不是引用；二进制/路径依赖由导入记录补全。
  */
 exports.methods = {
+  async findMissingReferences() {
+    return findMissingReferences();
+  },
+  async getLatestMissingResults() {
+    return latestMissingResults || findMissingReferences();
+  },
   async moveAssetsToFolder(assets) {
     const open = () => {
       if (!Editor.Panel || typeof Editor.Panel.open !== 'function') return;
@@ -142,12 +151,49 @@ exports.load = function load() {
 };
 
 exports.unload = function unload() {
+  missingScanId += 1;
+  latestMissingResults = null;
   duplicateScanId += 1;
   latestDuplicateResults = null;
   activeScanId += 1;
   latestTarget = null;
   latestResults = createEmptyResults();
 };
+
+function findMissingReferences() {
+  const scanId = ++missingScanId;
+  let revision = 0;
+  latestMissingResults = {
+    scanId, revision: 0, scanning: true, ok: false, phase: 'scanning', groups: [],
+    scanned: 0, checked: 0, missingCount: 0, skipped: 0, warnings: [], current: '', error: '',
+  };
+  const publish = (payload) => {
+    if (scanId !== missingScanId) return;
+    latestMissingResults = Object.assign({}, latestMissingResults, payload, { scanId, revision: ++revision });
+    if (Editor.Message && typeof Editor.Message.broadcast === 'function') {
+      Editor.Message.broadcast(`${EXTENSION_NAME}:missing`, latestMissingResults);
+    }
+  };
+  publish({});
+  // 长扫描通过快照/广播传递进度，菜单 IPC 立即返回，避免整批检查等待消息超时。
+  Promise.resolve().then(async () => {
+    await Editor.Panel.open(`${EXTENSION_NAME}.missing`);
+    if (scanId !== missingScanId) return;
+    const ready = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(t('missing_not_ready'))), 5000);
+      requestEditor('asset-db', 'query-ready').then(resolve, reject).finally(() => clearTimeout(timer));
+    });
+    if (scanId !== missingScanId) return;
+    if (ready !== true) throw new Error(t('missing_not_ready'));
+    const result = await MissingScanner.scanMissingReferences(Path.join(Editor.Project.path, 'assets'), {
+      t, isCurrent: () => scanId === missingScanId,
+      resolveAsset: (uuid) => requestEditor('asset-db', 'query-asset-info', uuid),
+      onProgress: (payload) => publish(Object.assign({}, payload, { scanning: true })),
+    });
+    if (result) publish(Object.assign({}, result, { scanning: false, ok: true }));
+  }).catch((error) => publish({ scanning: false, ok: false, error: error.message || String(error) }));
+  return latestMissingResults;
+}
 
 async function findDuplicateResources() {
   const scanId = ++duplicateScanId;
