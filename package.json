@@ -1,15 +1,21 @@
 {
   "package_version": 2,
   "name": "static-reference-finder",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "i18n:static-reference-finder.description",
   "author": "Umbrella1024",
   "editor": ">=3.0.0",
   "main": "./main.js",
   "scripts": {
-    "check": "node ./scripts/smoke-check.js && node --test ./scripts/panel.test.js ./scripts/scanner.test.js ./scripts/localization.test.js ./scripts/duplicates.test.js ./scripts/duplicate-integration.test.js ./scripts/duplicate-panel.test.js ./scripts/resource-menu.test.js ./scripts/resource-mover.test.js ./scripts/move-panel.test.js"
+    "check": "node ./scripts/smoke-check.js && node --test ./scripts/panel.test.js ./scripts/scanner.test.js ./scripts/localization.test.js ./scripts/duplicates.test.js ./scripts/duplicate-integration.test.js ./scripts/duplicate-panel.test.js ./scripts/resource-menu.test.js ./scripts/resource-mover.test.js ./scripts/move-panel.test.js ./scripts/missing-scanner.test.js ./scripts/missing-integration.test.js ./scripts/missing-panel.test.js"
   },
   "panels": {
+    "missing": {
+      "title": "i18n:static-reference-finder.missing_title",
+      "type": "simple",
+      "main": "missing-panel.js",
+      "size": { "min-width": 520, "min-height": 320, "width": 880, "height": 620 }
+    },
     "moves": {
       "title": "i18n:static-reference-finder.move_title",
       "type": "simple",
@@ -50,6 +56,11 @@
         "path": "i18n:menu.extension/i18n:static-reference-finder.title",
         "label": "i18n:static-reference-finder.find_duplicates",
         "message": "findDuplicateResources"
+      },
+      {
+        "path": "i18n:menu.extension/i18n:static-reference-finder.title",
+        "label": "i18n:static-reference-finder.find_missing",
+        "message": "findMissingReferences"
       }
     ],
     "assets": {
@@ -59,6 +70,8 @@
       }
     },
     "messages": {
+      "findMissingReferences": { "methods": ["findMissingReferences"] },
+      "getLatestMissingResults": { "methods": ["getLatestMissingResults"] },
       "getLatestMoveResults": { "methods": ["getLatestMoveResults"] },
       "moveAssetsToFolder": {
         "methods": ["moveAssetsToFolder"]

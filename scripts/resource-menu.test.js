@@ -155,8 +155,11 @@ test('reloading the main entry does not retain a previously cached UUID-based mo
     });
     const result = await module.exports.methods.moveAssetsToFolder([{ uuid: 'a' }]);
     Assert.equal(result.accepted, true);
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setImmediate(resolve));
+    // realpath 是真实文件 I/O；并发运行其他测试时，两个事件循环回合不保证已完成。
+    const deadline = Date.now() + 1000;
+    while (!(await module.exports.methods.getLatestMoveResults()).canceled && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
     Assert.equal((await module.exports.methods.getLatestMoveResults()).canceled, true);
     Assert.equal(selected, 1);
 });
